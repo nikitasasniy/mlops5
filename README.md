@@ -66,22 +66,26 @@ docker compose down -v
 - **Конфиги:** `.env.example` содержит пороги, долю A/B, пароль БД и доступ Airflow. `.env` не публикуется Git.
 - **Code versioning и CI/CD:** Git-ready структура, GitHub Actions собирает Compose services; release workflow публикует образы в GHCR при tag `v*`.
 - **Презентация/видео:** автономные слайды для показа лежат в `docs/presentation.html`; сценарий также находится в этом README.
-- **Публичный репозиторий:** проект подготовлен к публикации, но для создания/загрузки публичного GitHub repo нужны доступ к GitHub и установленный Git CLI. Добавьте репозиторий в GitHub, затем выполните команды ниже; workflow сработает на push.
+- **Публичный репозиторий:** [github.com/nikitasasniy/mlops5](https://github.com/nikitasasniy/mlops5). CI проверяет Compose и собирает образы на push; release workflow публикует их в GHCR при tag `v*`.
 
 ## GitHub и публикация
 
-Создайте на GitHub пустой **public** repository, затем задайте remote и отправьте код:
+Код уже находится в публичном репозитории. Чтобы развернуть его на сервере:
 
 ```powershell
-git init
-git add .
-git commit -m "Build end-to-end Iris MLOps pipeline"
-git branch -M main
-git remote add origin https://github.com/<ваш-логин>/<имя-репозитория>.git
-git push -u origin main
+git clone https://github.com/nikitasasniy/mlops5.git
+cd mlops5
+Copy-Item .env.example .env
 ```
 
-CI проверит Compose-конфиг и соберёт все образы. Для CD создайте release tag: `git tag v1.0.0; git push origin v1.0.0`; GH Actions опубликует образы в GitHub Container Registry.
+Перед запуском поменяйте пароли/секреты в `.env`. Для обновления кода на сервере:
+
+```powershell
+git pull
+docker compose up --build -d
+```
+
+Для CD создайте release tag: `git tag v1.0.0; git push origin v1.0.0`; GH Actions опубликует образы в GitHub Container Registry.
 
 ## API и конфигурация
 
