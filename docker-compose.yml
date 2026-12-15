@@ -1,9 +1,162 @@
+name: iris-mlops
 services:
-  iris-demo:
-    build: .
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mlops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_mlops_password}
+      POSTGRES_DB: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mlops} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  mlflow:
+    image: ${REGISTRY:-local}/iris-mlops/mlflow:${IMAGE_TAG:-dev}
+    build: ./docker/mlflow
+    environment:
+      MLFLOW_DB_URI: postgresql+psycopg2://${POSTGRES_USER:-mlops}:${POSTGRES_PASSWORD:-local_mlops_password}@postgres:5432/mlflow
+    command: >-
+      sh -c 'mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri "$${MLFLOW_DB_URI}"
+      --artifacts-destination /mlartifacts --serve-artifacts'
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-artifacts:/mlartifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  trainer-api:
+    image: ${REGISTRY:-local}/iris-mlops/trainer-api:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: docker/trainer/Dockerfile
+    env_file: .env
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      IRIS_DATA_DIR: /shared/data
+      IRIS_MODEL_DIR: /shared/models
+      IRIS_REPORT_DIR: /shared/reports
+      FLASK_PORT: 8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/shared/data
+      - ./models:/shared/models
+      - ./reports:/shared/reports
+      - mlflow-artifacts:/mlartifacts
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  streamlit:
+    image: ${REGISTRY:-local}/iris-mlops/streamlit:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: docker/ui/Dockerfile
+    env_file: .env
+    environment:
+      API_URL: http://trainer-api:8000
+      AIRFLOW_URL: http://airflow-webserver:8080
+      MLFLOW_UI_URL: http://localhost:5000
+      AIRFLOW_USER: ${AIRFLOW_ADMIN_USER:-airflow}
+      AIRFLOW_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-airflow}
     ports:
       - "8501:8501"
-    volumes:
-      - ./data:/app/data
-      - ./models:/app/models
+    depends_on:
+      trainer-api:
+        condition: service_healthy
     restart: unless-stopped
+
+  airflow-init:
+    image: ${REGISTRY:-local}/iris-mlops/airflow:${IMAGE_TAG:-dev}
+    build: ./docker/airflow
+    env_file: .env
+    environment: &airflow-environment
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-mlops}:${POSTGRES_PASSWORD:-local_mlops_password}@postgres:5432/airflow
+      AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-local-demo-secret-change-me}
+      AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-airflow}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-airflow}
+      AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:-airflow@example.com}
+      TRAINER_API_URL: http://trainer-api:8000
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - airflow-logs:/opt/airflow/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: bash -c "airflow db migrate && (airflow users create --username \"$$AIRFLOW_ADMIN_USER\" --password \"$$AIRFLOW_ADMIN_PASSWORD\" --firstname Iris --lastname Admin --role Admin --email \"$$AIRFLOW_ADMIN_EMAIL\" || true)"
+    restart: "no"
+
+  airflow-webserver:
+    image: ${REGISTRY:-local}/iris-mlops/airflow:${IMAGE_TAG:-dev}
+    build: ./docker/airflow
+    env_file: .env
+    environment: *airflow-environment
+    command: webserver
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - airflow-logs:/opt/airflow/logs
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      trainer-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+
+  airflow-scheduler:
+    image: ${REGISTRY:-local}/iris-mlops/airflow:${IMAGE_TAG:-dev}
+    build: ./docker/airflow
+    env_file: .env
+    environment: *airflow-environment
+    command: scheduler
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - airflow-logs:/opt/airflow/logs
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      trainer-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8974/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  mlflow-artifacts:
+  airflow-logs:

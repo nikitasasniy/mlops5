@@ -3,3 +3,8 @@
 __pycache__
 *.pyc
 .streamlit
+.env
+data
+models
+reports
+airflow/logs

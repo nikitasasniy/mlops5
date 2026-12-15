@@ -1,7 +1,13 @@
 .venv/
+.env
 __pycache__/
 *.py[cod]
 .streamlit/
-data/current.csv
-models/*.joblib
-models/state.json
+data/*.csv
+!data/.gitkeep
+models/*
+!models/.gitkeep
+reports/*
+!reports/.gitkeep
+airflow/logs/*
+!airflow/logs/.gitkeep
