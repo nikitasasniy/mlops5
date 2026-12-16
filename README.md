@@ -1,6 +1,6 @@
 # Iris MLOps: drift → retraining → A/B → production
 
-Полноценная локальная учебная MLOps-система. Она запускается на Windows через Docker Desktop, открывает несколько связанных web UI и использует Iris для воспроизводимой демонстрации дрейфа и переобучения.
+Система мониторинга дрейфа, автоматического переобучения и управления версиями моделей на датасете Iris.
 
 ## Сервисы
 
@@ -12,7 +12,7 @@
 | Flask | Drift/data API, PyCaret training, prediction router, request logs | http://localhost:8000/health |
 | PostgreSQL | Airflow metadata и MLflow tracking/registry DB | внутренний Docker network |
 
-Пользователь Airflow по умолчанию для локального показа: `airflow` / `airflow`.
+Пользователь Airflow по умолчанию: `airflow` / `airflow`.
 
 ## Запуск в Windows
 
@@ -33,19 +33,19 @@ docker compose ps
 docker compose down
 ```
 
-Полностью удалить локальные базы, версии моделей MLflow и результаты демо:
+Удалить базы, версии моделей MLflow и сохранённые результаты:
 
 ```powershell
 docker compose down -v
 ```
 
-Последняя команда удаляет Docker volumes с данными, это полный сброс демонстрации.
+Последняя команда удаляет Docker volumes с данными.
 
-## Сценарий защиты
+## Сценарий работы
 
 1. В Streamlit нажмите «Запустить Airflow DAG сейчас» (либо дождитесь планового запуска). Sensor увидит отсутствие baseline и создаст начальную модель.
 2. Откройте MLflow UI: покажите run с PyCaret leaderboard, параметрами, accuracy, macro recall, отчётом и сохранённой моделью. В Registry будет alias `champion` и tag `lifecycle_stage=Production`.
-3. В Streamlit измените ползунок drift, например на `2.5`, нажмите «Сгенерировать drift», затем «Запустить Airflow DAG сейчас». Либо отредактируйте значения **всех** столбцов и строк Iris в табе «Данные» и сохраните поток.
+3. В Streamlit задайте сдвиг отдельно для каждого из четырёх признаков, нажмите «Сгенерировать drift», затем «Запустить Airflow DAG сейчас». Также можно отредактировать значения всех столбцов и строк Iris во вкладке «Данные».
 4. Откройте DAG `iris_retraining_dag` в Airflow: `drift_sensor` завершится успешно при превышении порога и только после этого запустит `retrain_and_register_candidate`. При дрейфе ниже порога sensor истекает по времени с состоянием skipped, retraining task не запускается.
 5. Candidate будет обучен через PyCaret `setup → compare_models → save_model`, залогирован в MLflow и зарегистрирован с alias `challenger`. Baseline остаётся набором данных champion.
 6. Нажмите «Выполнить A/B тест». Обе модели оцениваются на одной holdout-выборке; Flask также маршрутизирует им примеры и записывает для каждого запроса alias и version. Отчёт включает accuracy, macro recall, разности метрик, распределение маршрутов и решение business gates.
@@ -53,7 +53,7 @@ docker compose down -v
 8. Отправьте одиночный запрос формы «Проверить реальный запрос через Flask router». Во вкладке логов будет версия модели, на которую запрос попал.
 9. Скачайте единый JSON-отчёт в Streamlit или откройте `reports/latest_report.json` и `reports/requests.jsonl` на диске.
 
-Чтобы заново показать полный путь, не удаляйте volumes, а в редакторе задайте новые данные/ползунок и запустите DAG. Первый запуск создаёт champion; следующий дрейф создаёт challenger.
+Чтобы пройти цикл повторно, задайте новые данные и запустите DAG. Первый запуск создаёт champion; следующий drift создаёт challenger.
 
 ## Точное соответствие чек-листу
 
@@ -65,7 +65,7 @@ docker compose down -v
 - **Единый business report:** `reports/latest_report.json` содержит последние результаты drift, обучений, registry version, accuracy/recall и A/B; отдельный request log даёт аудит запросов. A/B promotion gate требует accuracy и macro recall не хуже champion.
 - **Конфиги:** `.env.example` содержит пороги, долю A/B, пароль БД и доступ Airflow. `.env` не публикуется Git.
 - **Code versioning и CI/CD:** Git-ready структура, GitHub Actions собирает Compose services; release workflow публикует образы в GHCR при tag `v*`.
-- **Презентация/видео:** автономные слайды для показа лежат в `docs/presentation.html`; сценарий также находится в этом README.
+- **Презентация/видео:** презентация с архитектурой и сценарием работы находится в `docs/presentation.html`.
 - **Публичный репозиторий:** [github.com/nikitasasniy/mlops5](https://github.com/nikitasasniy/mlops5). CI проверяет Compose и собирает образы на push; release workflow публикует их в GHCR при tag `v*`.
 
 ## GitHub и публикация
@@ -98,4 +98,4 @@ docker compose up --build -d
 
 Пороги в `.env`: `DRIFT_P_VALUE=0.05`, `DRIFT_MEAN_SHIFT_STD=0.5`; числовой drift должен пройти одновременно KS p-value и effect-size. Для распределения Iris target применяется chi-square. A/B split задаётся `AB_CHALLENGER_PERCENT=50`.
 
-Эта учебная конфигурация доступна только в локальной сети Docker и использует демонстрационные пароли. Перед сетевой публикацией сервиса смените секреты и настройте аутентификацию/HTTPS.
+Для развертывания задайте уникальные пароли и секреты в `.env`, а для публичного доступа настройте аутентификацию и HTTPS.

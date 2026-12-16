@@ -127,18 +127,27 @@ def replace_data():
 @app.post("/data/simulate")
 def simulate_data():
     body = request.get_json(force=True)
+    shifts = body.get("shifts_std")
     shift = float(body.get("shift_std", 2.5))
     seed = int(body.get("seed", 21))
-    if not 0 <= shift <= 8:
-        return jsonify({"error": "shift_std должен быть между 0 и 8."}), 400
+    if shifts is None:
+        shifts = {feature: shift for feature in FEATURES}
+    if not isinstance(shifts, dict) or set(shifts) - set(FEATURES):
+        return jsonify({"error": f"shifts_std должен быть объектом с именами признаков: {FEATURES}"}), 400
+    try:
+        shifts = {feature: float(shifts.get(feature, 0.0)) for feature in FEATURES}
+    except (TypeError, ValueError):
+        return jsonify({"error": "Сдвиги признаков должны быть числами от -8 до 8."}), 400
+    if any(not -8 <= value <= 8 for value in shifts.values()):
+        return jsonify({"error": "Каждый сдвиг должен быть между -8 и 8."}), 400
     from sklearn.datasets import load_iris
     frame = load_iris(as_frame=True).frame
     rng = np.random.default_rng(seed)
     for feature in FEATURES:
-        frame[feature] = (frame[feature] + shift * frame[feature].std()).clip(lower=0)
+        frame[feature] = (frame[feature] + shifts[feature] * frame[feature].std()).clip(lower=0)
     frame[FEATURES] = frame[FEATURES] + rng.normal(0, 0.04, size=(len(frame), len(FEATURES)))
     frame.to_csv(CURRENT, index=False)
-    return jsonify({"generated": len(frame), "shift_std": shift, "data_hash": data_hash(frame)})
+    return jsonify({"generated": len(frame), "shifts_std": shifts, "data_hash": data_hash(frame)})
 
 
 @app.get("/monitor/drift")
@@ -390,6 +399,19 @@ def promote_challenger():
 @app.get("/reports/latest")
 def latest_report():
     status = read_status()
+    champion_version = registry_version("champion")
+    champion_metrics = None
+    if champion_version:
+        try:
+            model_version = client().get_model_version(MODEL_NAME, champion_version)
+            champion_metrics = {
+                "accuracy": float(model_version.tags["accuracy"]) if "accuracy" in model_version.tags else None,
+                "recall_macro": float(model_version.tags["recall_macro"]) if "recall_macro" in model_version.tags else None,
+            }
+        except Exception:
+            pass
+    status["champion_version"] = champion_version
+    status["champion_metrics"] = champion_metrics
     return jsonify({**status, "request_log_path": str(REQUEST_LOG),
                     "mlflow_url": "http://localhost:5000", "airflow_url": "http://localhost:8080"})
 

@@ -1,4 +1,4 @@
-"""Streamlit control panel for the complete Docker MLOps demo."""
+"""Streamlit control panel for the MLOps pipeline."""
 from __future__ import annotations
 
 import os
@@ -29,7 +29,7 @@ def post_json(path: str, payload=None):
 
 
 st.title("🌼 Iris MLOps: drift → Airflow → PyCaret → MLflow → Flask")
-st.caption("Локальная Docker-демонстрация автоматического переобучения, реестра моделей и A/B маршрутизации.")
+st.caption("Мониторинг качества данных, автоматическое переобучение, реестр моделей и A/B маршрутизация.")
 if st.button("Обновить состояние пайплайна", key="refresh_pipeline"):
     st.rerun()
 
@@ -45,6 +45,7 @@ drift = report.get("latest_drift", {})
 training = report.get("last_training", {})
 latest_ab = report.get("latest_ab", {})
 champion = report.get("champion_version", "—")
+champion_metrics = report.get("champion_metrics") or {}
 challenger = report.get("last_candidate_version", "—") if report.get("last_candidate_version") != champion else "—"
 
 with st.sidebar:
@@ -53,12 +54,18 @@ with st.sidebar:
     st.markdown(f"[MLflow UI :5000]({MLFLOW})")
     st.markdown("[Flask API :8000](http://localhost:8000/health)")
     st.divider()
-    st.subheader("Синтетический дрейф")
-    shift = st.slider("Сдвиг каждого признака (× std)", 0.0, 5.0, 2.5, 0.25)
+    st.subheader("Настройка дрейфа признаков")
+    shifts = {
+        feature: st.slider(feature, -5.0, 5.0, 0.0, 0.25, key=f"drift_{index}")
+        for index, feature in enumerate([
+            "sepal length (cm)", "sepal width (cm)",
+            "petal length (cm)", "petal width (cm)",
+        ])
+    }
     if st.button("Сгенерировать drift", use_container_width=True):
         try:
-            generated = post_json("/data/simulate", {"shift_std": shift})
-            st.success(f"Создан новый набор: {generated['generated']} строк, {shift:.2f}× std.")
+            generated = post_json("/data/simulate", {"shifts_std": shifts})
+            st.success(f"Создан новый набор: {generated['generated']} строк.")
             st.rerun()
         except Exception as exc:
             st.error(str(exc))
@@ -73,7 +80,7 @@ with st.sidebar:
             from requests.auth import HTTPBasicAuth
             auth = HTTPBasicAuth(os.getenv("AIRFLOW_USER", "airflow"), os.getenv("AIRFLOW_PASSWORD", "airflow"))
             trigger = requests.post(f"{AIRFLOW}/api/v1/dags/{DAG_ID}/dagRuns",
-                                   auth=auth, json={"conf": {"source": "streamlit-demo"}}, timeout=20)
+                                   auth=auth, json={"conf": {"source": "control-panel"}}, timeout=20)
             if trigger.status_code not in (200, 201):
                 raise RuntimeError(f"Airflow API {trigger.status_code}: {trigger.text}")
             st.session_state.dag_run_id = trigger.json().get("dag_run_id")
@@ -89,7 +96,7 @@ k1.metric("Строк в потоке", len(current))
 k2.metric("Drift", "Есть" if drift.get("drift_detected") else "Нет / не проверен",
           drift.get("reason", "ожидает проверки"))
 k3.metric("Champion version", str(champion))
-k4.metric("Текущая accuracy", f"{training['metrics']['accuracy']:.3f}" if training.get("metrics") else "—")
+k4.metric("Текущая accuracy", f"{champion_metrics['accuracy']:.3f}" if champion_metrics.get("accuracy") is not None else "—")
 
 tab_data, tab_monitor, tab_registry, tab_ab, tab_logs = st.tabs(
     ["Данные", "Drift и DAG", "Обучение / MLflow", "A/B тест", "Логи запросов"])
@@ -196,7 +203,7 @@ with tab_logs:
         if log_response.ok and log_response.json().get("rows"):
             st.dataframe(pd.DataFrame(log_response.json()["rows"][-100:]), use_container_width=True)
         else:
-            st.info("Пока запросов нет. A/B тест создаст демонстрационные routed requests.")
+            st.info("Запросов пока нет. Выполните A/B оценку или отправьте запрос через Flask router.")
     except requests.RequestException as exc:
         st.warning(str(exc))
     st.download_button("Скачать единый JSON отчёт", data=json.dumps(report, ensure_ascii=False, indent=2),
